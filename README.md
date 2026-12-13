@@ -141,6 +141,9 @@ areeb -p "find the CLI entry point" --output json
 
 - Work interactively in a terminal UI or run a single prompt in print mode.
 - Read files, write new files, make targeted edits, and run shell commands.
+- Mention files with `@path` (or `@"path with spaces"`) to attach their
+  contents, or an image, to the prompt. Type `@` in the terminal UI to
+  autocomplete paths.
 - Stream model output, reasoning, tool calls, and tool results as they happen.
 - Save durable JSONL sessions under `~/.areeb/sessions/` and resume them later.
 - Connect to OpenAI, ChatGPT Plus/Pro, Anthropic, OpenRouter, and custom

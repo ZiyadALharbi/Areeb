@@ -19,6 +19,7 @@ import {
 	isReasoningLevel,
 	type ModelContext,
 	type ReasoningLevel,
+	type UserMessage,
 } from "../ai/types.ts";
 import {
 	type CommandContext,
@@ -39,6 +40,7 @@ import {
 	FALLBACK_CONTEXT_WINDOW_TOKENS,
 	projectModelContext,
 } from "./context-window.ts";
+import { buildPromptMessage } from "./file-mentions.ts";
 import { type AreebPaths, areebPaths } from "./paths.ts";
 import type { ProjectContextFile } from "./project-context.ts";
 import {
@@ -707,17 +709,19 @@ export class CodingSession<
 		});
 	}
 
-	private expandPrompt(input: string): string {
+	private expandPrompt(input: string): UserMessage {
 		const skillExpansion = expandSkillInvocation(
 			input,
 			this.resourceSnapshot.skills,
 		);
-		return skillExpansion === input
-			? expandPromptTemplateInvocation(
-					input,
-					this.resourceSnapshot.promptTemplates,
-				)
-			: skillExpansion;
+		const text =
+			skillExpansion === input
+				? expandPromptTemplateInvocation(
+						input,
+						this.resourceSnapshot.promptTemplates,
+					)
+				: skillExpansion;
+		return buildPromptMessage(text, input, this.sessionMetadata.cwd);
 	}
 
 	private createCommandContext(

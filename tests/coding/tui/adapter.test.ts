@@ -87,6 +87,26 @@ describe("TuiEventAdapter", () => {
 		});
 	});
 
+	test("shows the typed prompt without attached file contents", () => {
+		const state = createTuiState();
+		const adapter = new TuiEventAdapter(state);
+		const withAttachments: UserMessage = {
+			role: "user",
+			content: [
+				{ type: "text", text: '<file path="typed.md"> is literal' },
+				{ type: "text", text: '<file path="a.ts">\nsecret body\n</file>' },
+				{ type: "text", text: '<file path="b.png" type="image/png" />' },
+				{ type: "image", data: "ignored", mimeType: "image/png" },
+			],
+			timestamp: 0,
+		};
+
+		expect(adapter.restore([withAttachments])).toBe(true);
+		expect(state.items).toEqual([
+			{ role: "user", text: '<file path="typed.md"> is literal' },
+		]);
+	});
+
 	test("live events match restored messages without duplicate rows", () => {
 		const response = assistant([
 			{ type: "thinking", thinking: "private" },
