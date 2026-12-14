@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { stripTerminalSequences, visibleWidth } from "@earendil-works/pi-tui";
 import {
+	findStableMarkdownBoundary,
 	MessageBlock,
 	ThinkingBlock,
 	ToolBlock,
@@ -9,6 +10,37 @@ import {
 import { AREEB_DARK_THEME } from "../../../src/coding/tui/theme.ts";
 
 const theme = AREEB_DARK_THEME;
+
+// Each document exercises a construct whose rendering depends on its
+// neighbours, so a wrong split boundary changes the streamed output.
+const STREAMED_MARKDOWN = [
+	"Intro paragraph with `code` and **bold**.\n\n### Heading\n\nBody text that wraps across several columns of the terminal.\n\n```ts\nconst a = 1;\n\n\nconst b = 2;\n```\n\nAfter the fence.\n",
+	"- tight item\n- another\n\nParagraph after a list.\n\n1. ordered\n\n2. loose\n\n   continued item\n\nTail paragraph.\n",
+	"> quote line\n\n> second quote\n\nplain\n\n| a | b |\n| - | - |\n| 1 | 2 |\n\n---\n\n***\n\nend\n",
+	"````md\nouter\n\n```ts\ninner\n```\n\n### not a heading\n````\n\n### real heading\n\n~~~\ntilde\n\n~~~\n\ndone\n",
+	"before\n\n<pre>\nkept\n\n# inside pre\n</pre>\n\nafter\n\n$$\nx^2\n\ny\n$$\n\nlast\n",
+	"See [the docs][docs] for details.\n\nMore text.\n\n[docs]: https://example.com\n\nTrailing.\n",
+	"    indented code\n\n    more code\n\nparagraph\n\n\n\nmany blank lines above\n\n```\nunclosed fence\n\nstill code\n",
+];
+
+function streamedLines(
+	text: string,
+	chunkSize: number,
+	width: number,
+): { readonly streamed: string[][]; readonly fresh: string[][] } {
+	const block = new MessageBlock("assistant", "", theme);
+	const streamed: string[][] = [];
+	const fresh: string[][] = [];
+	for (let end = chunkSize; ; end += chunkSize) {
+		const prefix = text.slice(0, end);
+		block.setText(prefix);
+		streamed.push(block.render(width));
+		fresh.push(new MessageBlock("assistant", prefix, theme).render(width));
+		if (end >= text.length) {
+			return { streamed, fresh };
+		}
+	}
+}
 
 describe("TUI transcript blocks", () => {
 	test("renders user rows as filled cards and tags every other row", () => {
@@ -527,5 +559,44 @@ describe("TUI transcript blocks", () => {
 		expect(() => message.invalidate()).not.toThrow();
 		expect(() => thinking.invalidate()).not.toThrow();
 		expect(() => tool.invalidate()).not.toThrow();
+	});
+
+	test("streamed assistant Markdown renders the same as a fresh block", () => {
+		for (const text of STREAMED_MARKDOWN) {
+			for (const chunkSize of [1, 7, 64]) {
+				for (const width of [24, 80]) {
+					const { streamed, fresh } = streamedLines(text, chunkSize, width);
+					expect(streamed).toEqual(fresh);
+				}
+			}
+		}
+	});
+
+	test("streamed assistant Markdown follows width changes and invalidation", () => {
+		const text = STREAMED_MARKDOWN[0] ?? "";
+		const block = new MessageBlock("assistant", text, theme);
+		block.render(80);
+		expect(block.render(30)).toEqual(
+			new MessageBlock("assistant", text, theme).render(30),
+		);
+		block.invalidate();
+		expect(block.render(80)).toEqual(
+			new MessageBlock("assistant", text, theme).render(80),
+		);
+		block.setText("replaced");
+		expect(block.render(80).map(stripTerminalSequences)).toEqual([
+			"",
+			"  replaced",
+		]);
+	});
+
+	test("finds Markdown split boundaries only between independent blocks", () => {
+		const text = "one\n\n- item\n\n  nested\n\n```\na\n\nb\n```\n\ntwo\n";
+		expect(findStableMarkdownBoundary(text, 0)).toBe(text.indexOf("two"));
+		expect(findStableMarkdownBoundary("one\n\ntw", 0)).toBe(0);
+		expect(findStableMarkdownBoundary("a\n\n<pre>\n\nb\n\nc\n", 0)).toBe(3);
+		expect(findStableMarkdownBoundary("a\n\nb\n\n[x]: /y\n", 0)).toBe(
+			undefined,
+		);
 	});
 });
