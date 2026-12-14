@@ -11,6 +11,7 @@ import type {
 	Usage,
 	UserMessage,
 } from "../../ai/types.ts";
+import { isFileAttachment } from "../file-mentions.ts";
 import type {
 	ChatItem,
 	StreamingAssistantBlock,
@@ -487,7 +488,15 @@ function editDetailsEqual(
 }
 
 function visibleUserText(message: UserMessage): string {
-	return message.content
+	// The first part is always the typed prompt, even if it looks like an attachment.
+	const attachmentStart = message.content.findIndex(
+		(content, index) => index > 0 && isFileAttachment(content),
+	);
+	return (
+		attachmentStart === -1
+			? message.content
+			: message.content.slice(0, attachmentStart)
+	)
 		.map((content) => (content.type === "text" ? content.text : "[image]"))
 		.join("");
 }
