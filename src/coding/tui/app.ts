@@ -227,6 +227,8 @@ export function createTuiApp(options: CreateTuiAppOptions): TuiApp {
 	const expandedToolCallIds = new Set<string>();
 	let thinkingExpanded = false;
 	let blocksByItem = new WeakMap<object, Component>();
+	// Reused across streaming updates so each block keeps its render cache.
+	let streamingBlocks: (MessageBlock | ThinkingBlock)[] = [];
 	const toolGroupsById = new Map<string, ToolGroupBlock>();
 	const welcome = new WelcomeBlock(theme, () => currentState);
 
@@ -1039,32 +1041,50 @@ export function createTuiApp(options: CreateTuiAppOptions): TuiApp {
 			}
 			desired.push(block);
 		}
+		const streaming: (MessageBlock | ThinkingBlock)[] = [];
+		const streamAssistant = (text: string): void => {
+			const previous = streamingBlocks[streaming.length];
+			if (previous instanceof MessageBlock) {
+				previous.setText(text);
+				streaming.push(previous);
+			} else {
+				streaming.push(new MessageBlock("assistant", text, theme));
+			}
+		};
 		if (state.assistantBlocks !== undefined) {
 			for (const [index, block] of state.assistantBlocks.entries()) {
 				if (block.text.trim().length === 0) {
 					continue;
 				}
-				const component =
-					block.role === "thinking"
-						? new ThinkingBlock(block.text, theme, {
-								active:
-									state.running && index === state.assistantBlocks.length - 1,
-								expanded: thinkingExpanded,
-							})
-						: new MessageBlock("assistant", block.text, theme);
-				desired.push(component);
+				if (block.role !== "thinking") {
+					streamAssistant(block.text);
+					continue;
+				}
+				const active =
+					state.running && index === state.assistantBlocks.length - 1;
+				const previous = streamingBlocks[streaming.length];
+				if (previous instanceof ThinkingBlock) {
+					previous.setText(block.text);
+					previous.setActive(active);
+					previous.setExpanded(thinkingExpanded);
+					streaming.push(previous);
+				} else {
+					streaming.push(
+						new ThinkingBlock(block.text, theme, {
+							active,
+							expanded: thinkingExpanded,
+						}),
+					);
+				}
 			}
 		} else if (
 			state.assistantBuffer !== undefined &&
 			state.assistantBuffer.trim().length > 0
 		) {
-			const component = new MessageBlock(
-				"assistant",
-				state.assistantBuffer,
-				theme,
-			);
-			desired.push(component);
+			streamAssistant(state.assistantBuffer);
 		}
+		streamingBlocks = streaming;
+		desired.push(...streaming);
 
 		let stablePrefix = 0;
 		while (

@@ -46,6 +46,11 @@ export class MessageBlock implements Component {
 	private cachedText?: string;
 	private cachedWidth?: number;
 	private cachedLines?: string[];
+	// Streaming assistant text only grows. Markdown before the last stable
+	// block boundary renders once; each update re-renders only the tail.
+	private stableText = "";
+	private stableWidth = 0;
+	private stableLines: string[] = [];
 
 	constructor(
 		private readonly kind: MessageBlockKind,
@@ -71,17 +76,14 @@ export class MessageBlock implements Component {
 	}
 
 	setText(text: string): void {
-		if (this.text === text) {
-			return;
-		}
 		this.text = text;
-		this.invalidate();
 	}
 
 	invalidate(): void {
 		this.cachedText = undefined;
 		this.cachedWidth = undefined;
 		this.cachedLines = undefined;
+		this.resetStableMarkdown(0);
 		this.markdown.invalidate();
 	}
 
@@ -134,25 +136,33 @@ export class MessageBlock implements Component {
 		const margin = width > INSET * 2 + 4 ? INSET : 0;
 		const contentWidth = width - margin * 2;
 		try {
-			this.markdown.setText(text);
-			const markdownLines = this.markdown
-				.render(contentWidth)
-				.filter(
-					(line) => stripTerminalSequences(line).trim() !== HIDDEN_CODE_FENCE,
-				);
-			if (markdownLines.length === 0) {
-				return [""];
+			if (this.stableWidth !== width || !text.startsWith(this.stableText)) {
+				this.resetStableMarkdown(width);
 			}
-			return [
-				"",
-				...markdownLines.flatMap((line) =>
-					wrapTextWithAnsi(line, contentWidth).map((fragment) => {
-						const trimmed = trimTerminalLineEnd(fragment);
-						return trimmed ? `${" ".repeat(margin)}${trimmed}` : "";
-					}),
+			const boundary = findStableMarkdownBoundary(text, this.stableText.length);
+			if (boundary === undefined) {
+				this.resetStableMarkdown(width);
+			} else if (boundary > this.stableText.length) {
+				this.stableLines.push(
+					...this.renderMarkdown(
+						text.slice(this.stableText.length, boundary),
+						contentWidth,
+						margin,
+					),
+				);
+				this.stableText = text.slice(0, boundary);
+			}
+			const lines = [
+				...this.stableLines,
+				...this.renderMarkdown(
+					text.slice(this.stableText.length),
+					contentWidth,
+					margin,
 				),
 			];
+			return lines.length === 0 ? [""] : ["", ...lines];
 		} catch {
+			this.resetStableMarkdown(width);
 			// Streaming can temporarily expose malformed Markdown. Literal text is
 			// always safe and keeps the transcript usable until the next update.
 			return [
@@ -162,6 +172,31 @@ export class MessageBlock implements Component {
 				),
 			];
 		}
+	}
+
+	private renderMarkdown(
+		text: string,
+		contentWidth: number,
+		margin: number,
+	): string[] {
+		this.markdown.setText(text);
+		return this.markdown
+			.render(contentWidth)
+			.filter(
+				(line) => stripTerminalSequences(line).trim() !== HIDDEN_CODE_FENCE,
+			)
+			.flatMap((line) =>
+				wrapTextWithAnsi(line, contentWidth).map((fragment) => {
+					const trimmed = trimTerminalLineEnd(fragment);
+					return trimmed ? `${" ".repeat(margin)}${trimmed}` : "";
+				}),
+			);
+	}
+
+	private resetStableMarkdown(width: number): void {
+		this.stableText = "";
+		this.stableWidth = width;
+		this.stableLines = [];
 	}
 
 	private renderUser(text: string, width: number): string[] {
@@ -889,26 +924,87 @@ function limitPhysicalLines(
 	];
 }
 
-function normalizeMarkdownHeadings(markdown: string): string {
-	const lines = markdown.split("\n");
+const FENCE_LINE = /^ {0,3}(`{3,}|~{3,})(.*)$/;
+const BLOCK_CONTINUATION_LINE = /^(?:\s|>|[-*+](?:\s|$)|\d{1,9}[.)](?:\s|$))/;
+// HTML and LaTeX blocks may span blank lines, so no boundary can follow them.
+const MULTI_PARAGRAPH_BLOCK_LINE =
+	/^ {0,3}(?:<(?:pre|script|style|textarea)(?:\s|>|$)|<!|<\?|\$\$|\\\[)/i;
+// A link reference definition changes how earlier text renders.
+const LINK_DEFINITION_LINE = /^ {0,3}\[[^\]]+\]:/;
+
+/** Returns the code fence open after `line`, given the fence open before it. */
+function nextFence(
+	fence: string | undefined,
+	line: string,
+): string | undefined {
+	const match = FENCE_LINE.exec(line);
+	if (fence === undefined) {
+		return match?.[1];
+	}
+	const marker = match?.[1];
+	const closes =
+		marker !== undefined &&
+		marker[0] === fence[0] &&
+		marker.length >= fence.length &&
+		match?.[2]?.trim() === "";
+	return closes ? undefined : fence;
+}
+
+/**
+ * Finds the last offset at or after `from` where Markdown can be split so the
+ * two halves render to the same lines as the whole. `from` must itself be such
+ * a boundary. A boundary is the start of a complete, unindented line that
+ * follows a blank line outside code fences and cannot continue a list or
+ * quote. Returns undefined when the text must not be split at all.
+ */
+export function findStableMarkdownBoundary(
+	text: string,
+	from: number,
+): number | undefined {
+	let boundary = from;
+	let frozen = false;
 	let fence: string | undefined;
-	return lines
+	let previousBlank = false;
+	let lineStart = from;
+	while (true) {
+		const lineEnd = text.indexOf("\n", lineStart);
+		if (lineEnd === -1) {
+			return boundary;
+		}
+		const line = text.slice(lineStart, lineEnd);
+		lineStart = lineEnd + 1;
+		if (fence !== undefined) {
+			fence = nextFence(fence, line);
+			continue;
+		}
+		if (LINK_DEFINITION_LINE.test(line)) {
+			return undefined;
+		}
+		const blank = line.trim() === "";
+		if (
+			!frozen &&
+			previousBlank &&
+			!blank &&
+			!BLOCK_CONTINUATION_LINE.test(line)
+		) {
+			boundary = lineEnd - line.length;
+		}
+		frozen ||= MULTI_PARAGRAPH_BLOCK_LINE.test(line);
+		fence = nextFence(fence, line);
+		previousBlank = blank;
+	}
+}
+
+function normalizeMarkdownHeadings(markdown: string): string {
+	let fence: string | undefined;
+	return markdown
+		.split("\n")
 		.map((line) => {
-			const fenceMatch = /^\s{0,3}(`{3,}|~{3,})/.exec(line)?.[1];
-			if (fenceMatch !== undefined) {
-				if (fence === undefined) {
-					fence = fenceMatch;
-				} else if (
-					fenceMatch[0] === fence[0] &&
-					fenceMatch.length >= fence.length
-				) {
-					fence = undefined;
-				}
-				return line;
-			}
-			return fence === undefined
-				? line.replace(/^(\s{0,3})#{3,6}(\s+)/, "$1##$2")
-				: line;
+			const inFence = fence !== undefined;
+			fence = nextFence(fence, line);
+			return inFence || FENCE_LINE.test(line)
+				? line
+				: line.replace(/^(\s{0,3})#{3,6}(\s+)/, "$1##$2");
 		})
 		.join("\n");
 }
